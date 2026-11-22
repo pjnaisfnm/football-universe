@@ -300,6 +300,9 @@ details.fmt ul{margin:8px 0 0; padding-left:20px; display:grid; gap:4px}
 .fmt-card ul{margin:6px 0 12px; padding-left:20px; display:grid; gap:4px; font-size:14.5px}
 .fmt-line{margin:0 0 12px; font-size:14px}
 .lflag{align-self:flex-start; font-family:var(--display); font-weight:700; font-size:12px; letter-spacing:.06em; text-transform:uppercase; border-radius:4px; padding:2px 7px; background:var(--accent); color:var(--accent-ink, #fff)}
+.acc-table td.acc-cell{text-align:left; font-size:14px; line-height:1.45; vertical-align:top}
+.acc-table th{text-align:left}
+.stage .pth{font-size:12px; color:var(--ink-soft); margin-top:-2px}
 .note-box{background:var(--surface-2); border-radius:var(--radius); padding:12px 14px; margin-bottom:14px; font-size:14px; color:var(--ink-soft)}
 .field-list{display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px; margin:10px 0 14px}
 .field-list span{display:flex; justify-content:space-between; gap:8px; background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font-size:14px}
@@ -377,17 +380,9 @@ details.fmt ul{margin:8px 0 0; padding-left:20px; display:grid; gap:4px}
 /* Football Universe engine: pure functions (no DOM). Used by the page and by the node tests. */
 var FUE = (function(){
 "use strict";
-var ROUNDS = ["Q1","Q2","Q3","PO"];
-var CUPS = ["cl","el","ecl","can"];
-var CUP_NAME = { cl:"Champions League", el:"Europa League", ecl:"Conference League", can:"Canera Cup" };
-var LOWER = { cl:"el", el:"ecl", ecl:"can", can:null };
-/* Which losers drop to which round of the cup below (Tymek's rules). */
-var DROP = {
-  cl:  { Q1:"Q2", Q2:"Q3", Q3:"PO", PO:"LP" },
-  el:  { Q2:"Q3", Q3:"PO", PO:"LP" },
-  ecl: { Q2:"Q3", Q3:"PO", PO:"LP" },
-  can: {}
-};
+var CUPS = ["cl","el","ecl"];
+var CUP_NAME = { cl:"Champions League", el:"Europa League", ecl:"Conference League" };
+var PATH_NAME = { C:"Champions Path", L:"League Path", M:"Main Path" };
 
 /* ---------- random ---------- */
 function rng(seed){ // mulberry32; seed optional
@@ -396,70 +391,88 @@ function rng(seed){ // mulberry32; seed optional
 }
 function shuffle(a, r){ for(var i = a.length - 1; i > 0; i--){ var j = Math.floor(r() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
 
-/* ---------- access list ---------- */
-/* template: { cl:[{from,to,places,direct}], ... , target:{cl:36,...}, eps:2 }
-   Returns places per country rank for each cup: { cl:[{rank,places,direct}], ... } */
-function placesByRank(template, nCountries){
-  var out = {};
-  CUPS.forEach(function(c){
-    var arr = [];
-    for(var r = 1; r <= nCountries; r++){
-      var band = (template[c] || []).filter(function(b){ return r >= b.from && r <= b.to; })[0];
-      arr.push({ rank:r, places: band ? band.places : 0, direct: band ? Math.min(band.direct, band.places) : 0 });
-    }
-    out[c] = arr;
+/* ---------- qualifying rounds ----------
+   UEFA's access list (the 2024–27 default, used again for 2027/28), with the Champions Path and the
+   League/Main Path. Each round: key, round (Q1..PO), path ("" = one path), where winners go ("LP" = league
+   phase) and where losers go ([cup, round] or null = out). Listed in playing order. */
+var QUAL = {
+  cl: [
+    { key:"Q1",  rd:"Q1", path:"",  next:"Q2C", lose:["ecl","Q2C"] },
+    { key:"Q2C", rd:"Q2", path:"C", next:"Q3C", lose:["el","Q3C"] },
+    { key:"Q2L", rd:"Q2", path:"L", next:"Q3L", lose:["el","Q3M"] },
+    { key:"Q3C", rd:"Q3", path:"C", next:"POC", lose:["el","PO"] },
+    { key:"Q3L", rd:"Q3", path:"L", next:"POL", lose:["el","LP"] },
+    { key:"POC", rd:"PO", path:"C", next:"LP",  lose:["el","LP"] },
+    { key:"POL", rd:"PO", path:"L", next:"LP",  lose:["el","LP"] }
+  ],
+  el: [
+    { key:"Q1",  rd:"Q1", path:"",  next:"Q2",  lose:["ecl","Q2M"] },
+    { key:"Q2",  rd:"Q2", path:"",  next:"Q3M", lose:["ecl","Q3M"] },
+    { key:"Q3C", rd:"Q3", path:"C", next:"PO",  lose:["ecl","POC"] },
+    { key:"Q3M", rd:"Q3", path:"M", next:"PO",  lose:["ecl","POM"] },
+    { key:"PO",  rd:"PO", path:"",  next:"LP",  lose:["ecl","LP"] }
+  ],
+  ecl: [
+    { key:"Q1",  rd:"Q1", path:"",  next:"Q2M", lose:null },
+    { key:"Q2C", rd:"Q2", path:"C", next:"Q3C", lose:null },
+    { key:"Q2M", rd:"Q2", path:"M", next:"Q3M", lose:null },
+    { key:"Q3C", rd:"Q3", path:"C", next:"POC", lose:null },
+    { key:"Q3M", rd:"Q3", path:"M", next:"POM", lose:null },
+    { key:"POC", rd:"PO", path:"C", next:"LP",  lose:null },
+    { key:"POM", rd:"PO", path:"M", next:"LP",  lose:null }
+  ]
+};
+/* the single-path rounds used up to 2026/27 (the season that started in Excel) */
+function legacy(lower){
+  var nx = { Q1:"Q2", Q2:"Q3", Q3:"PO", PO:"LP" };
+  return ["Q1","Q2","Q3","PO"].map(function(rd){ return { key:rd, rd:rd, path:"", next:nx[rd], lose: lower && lower[rd] ? lower[rd] : null }; });
+}
+var LEGACY = {
+  cl:  legacy({ Q1:["el","Q2"], Q2:["el","Q3"], Q3:["el","PO"], PO:["el","LP"] }),
+  el:  legacy({ Q2:["ecl","Q3"], Q3:["ecl","PO"], PO:["ecl","LP"] }),
+  ecl: legacy(null)
+};
+
+/* ---------- access list ----------
+   A country's places for next season from its rank in the coefficient ranking (UEFA's list, fitted to the
+   game's countries: Russia is suspended and Liechtenstein has no league, as in real life).
+   There are no domestic cups in the game, so a cup winner's place goes to the next club in the league,
+   as UEFA does when the cup winner has already qualified through the league.
+   Returns { cl:[[round, "C"?]...], el:[...], ecl:[...] }; the Champions League's first place is the champion's. */
+function slotsForRank(g){
+  var cl = [], el = [], ecl = [];
+  cl.push([g <= 10 ? "LP" : g <= 14 ? "POC" : g <= 23 ? "Q2C" : "Q1", "C"]);          // champions
+  if(g <= 6) cl.push(["LP"]); else if(g <= 9) cl.push(["Q3L"]); else if(g <= 15) cl.push(["Q2L"]);   // runners-up
+  if(g <= 5) cl.push(["LP"]); else if(g === 6) cl.push(["Q3L"]);                         // 3rd
+  if(g <= 4) cl.push(["LP"]); else if(g === 5) cl.push(["Q3L"]);                         // 4th
+  if(g <= 7) el.push(["LP"]); else if(g <= 12) el.push(["PO"]); else if(g <= 15) el.push(["Q3M"]); else if(g === 16) el.push(["Q2"]); else if(g <= 32) el.push(["Q1"]); // cup winners
+  if(g <= 5) el.push(["LP"]); else if(g <= 12) el.push(["Q2"]);                          // 5th (1–5), 4th (6), 3rd (7–12)
+  if(g <= 5) ecl.push(["POM"]); else if(g <= 15) ecl.push(["Q2M"]);                      // 6th (1–5), 5th (6), 4th (7–15)
+  if(g >= 13 && g <= 28) ecl.push(["Q2M"]); else if(g >= 29 && g <= 48) ecl.push(["Q1"]); // 3rd
+  if(g >= 16 && g <= 32) ecl.push(["Q2M"]); else if(g >= 33) ecl.push(["Q1"]);          // runners-up
+  if(g >= 33 && g <= 44) ecl.push(["Q2M"]); else if(g >= 45) ecl.push(["Q1"]);          // cup winners
+  return { cl:cl, el:el, ecl:ecl };
+}
+/* how strong a starting round is, for giving a country's best place to its highest-placed club */
+var STAGE_RANK = { LP:0, POC:1, POL:1, PO:1, POM:1, Q3C:2, Q3L:2, Q3M:2, Q2C:3, Q2L:3, Q2:3, Q2M:3, Q1:4 };
+
+/* how many clubs play each round, given who starts where. ent = { cl:{LP:n, Q1:n, ...}, el:..., ecl:... }.
+   A round with an odd number gets one bye, so winners = half rounded up and losers = half rounded down. */
+function planFields(ent, rounds){
+  rounds = rounds || QUAL;
+  var field = {}, lp = {}, inflow = {};
+  CUPS.forEach(function(k){ field[k] = {}; inflow[k] = {}; });
+  CUPS.forEach(function(k){
+    var into = {};
+    rounds[k].forEach(function(r){
+      var f = ((ent[k] || {})[r.key] || 0) + (into[r.key] || 0) + (inflow[k][r.key] || 0);
+      field[k][r.key] = f;
+      into[r.next] = (into[r.next] || 0) + Math.ceil(f / 2);
+      if(r.lose) inflow[r.lose[0]][r.lose[1]] = (inflow[r.lose[0]][r.lose[1]] || 0) + Math.floor(f / 2);
+    });
+    lp[k] = ((ent[k] || {}).LP || 0) + (into.LP || 0) + (inflow[k].LP || 0);
   });
-  return out;
-}
-/* Solve one cup: how many entrants start at each round so the league phase lands exactly on target.
-   N = entrants, D = preferred direct places, inflow = clubs dropping in from the cup above {Q2,Q3,PO,LP}. */
-function solveCup(N, D, T, inflow){
-  inflow = inflow || {};
-  var p2 = inflow.Q2 || 0, p3 = inflow.Q3 || 0, pPO = inflow.PO || 0, pLP = inflow.LP || 0;
-  var best = null;
-  var order = [];
-  for(var d = 0; d <= Math.max(D, T) + 1; d++){ if(D - d >= 0) order.push(D - d); if(d && D + d <= Math.min(N, T)) order.push(D + d); }
-  for(var oi = 0; oi < order.length && !best; oi++){
-    var eLP = order[oi];
-    if(eLP > N || eLP + pLP > T) continue;
-    var W = T - eLP - pLP;          // winners needed from the play-off round
-    var fPO = 2 * W;
-    var rest = N - eLP;
-    for(var ePO = Math.min(rest, fPO - pPO); ePO >= 0 && !best; ePO--){
-      var w3 = fPO - pPO - ePO;      // Q3 winners needed
-      if(w3 < 0) continue;
-      var f3 = 2 * w3;
-      for(var e3 = Math.min(rest - ePO, f3 - p3); e3 >= 0 && !best; e3--){
-        var w2 = f3 - p3 - e3; if(w2 < 0) continue;
-        var f2 = 2 * w2;
-        for(var e2 = Math.min(rest - ePO - e3, f2 - p2); e2 >= 0 && !best; e2--){
-          var w1 = f2 - p2 - e2; if(w1 < 0) continue;
-          var e1 = rest - ePO - e3 - e2;
-          if(e1 !== 2 * w1) continue;
-          best = { LP:eLP, PO:ePO, Q3:e3, Q2:e2, Q1:e1, fields:{ Q1:e1, Q2:f2, Q3:f3, PO:fPO }, inflow:{ Q2:p2, Q3:p3, PO:pPO, LP:pLP }, direct:eLP, wanted:D };
-        }
-      }
-    }
-  }
-  return best;
-}
-/* Solve all four cups in order, passing losers down. counts = {cl:{N,D},...}, target = {cl:36,...} */
-function solveAll(counts, target){
-  var res = {}, inflow = { cl:{}, el:{}, ecl:{}, can:{} };
-  for(var i = 0; i < CUPS.length; i++){
-    var c = CUPS[i];
-    var s = solveCup(counts[c].N, counts[c].D, target[c], inflow[c]);
-    if(!s) return { ok:false, failed:c, partial:res };
-    res[c] = s;
-    var low = LOWER[c];
-    if(low){
-      Object.keys(DROP[c]).forEach(function(rd){
-        var losers = s.fields[rd] / 2, to = DROP[c][rd];
-        inflow[low][to] = (inflow[low][to] || 0) + losers;
-      });
-    }
-  }
-  return { ok:true, cups:res };
+  return { field:field, lp:lp };
 }
 
 /* ---------- ties (two legs) ---------- */
@@ -590,12 +603,11 @@ function nextRound(prevTies){
 }
 
 /* ---------- coefficients ---------- */
-/* points: win 2, draw 1; qualifying matches count half. Bonuses per cup (2024/25 rules); Canera at half value of ECL. */
+/* points: win 2, draw 1; qualifying matches count half. Bonuses per cup (2024/25 rules). */
 var BONUS = {
   cl:  { part:6, perPlace:[0.25, 0.25], max:6, ko:1.5 },
   el:  { part:0, perPlace:[0.25, 0.25], max:6, ko:1.0 },
-  ecl: { part:0, perPlace:[0.25, 0.125], max:4, ko:0.5 },
-  can: { part:0, perPlace:[0.125, 0.0625], max:2, ko:0.25 }
+  ecl: { part:0, perPlace:[0.25, 0.125], max:4, ko:0.5 }
 };
 function matchPoints(gf, ga, qual){ var p = gf > ga ? 2 : gf === ga ? 1 : 0; return qual ? p / 2 : p; }
 /* league-phase position bonus: 1st gets max, falling by perPlace[0] for places 1-8 and perPlace[1] after, to 0. */
@@ -607,8 +619,8 @@ function placeBonus(cup, pos, n){
 }
 function trunc3(x){ return Math.floor(x * 1000 + 1e-9) / 1000; }
 
-return { ROUNDS:ROUNDS, CUPS:CUPS, CUP_NAME:CUP_NAME, LOWER:LOWER, DROP:DROP, rng:rng, shuffle:shuffle,
-  placesByRank:placesByRank, solveCup:solveCup, solveAll:solveAll,
+return { CUPS:CUPS, CUP_NAME:CUP_NAME, PATH_NAME:PATH_NAME, QUAL:QUAL, LEGACY:LEGACY, slotsForRank:slotsForRank, STAGE_RANK:STAGE_RANK, planFields:planFields,
+  rng:rng, shuffle:shuffle,
   tieWinner:tieWinner, tieLoser:tieLoser, tieLevel:tieLevel, drawRound:drawRound,
   leagueDraw:leagueDraw, leagueTable:leagueTable, knockoutPlayoff:knockoutPlayoff, roundOf16:roundOf16, nextRound:nextRound,
   BONUS:BONUS, matchPoints:matchPoints, placeBonus:placeBonus, trunc3:trunc3 };
@@ -622,7 +634,7 @@ var LP_TEMPLATES = {"36":[[1,8,35],[1,20,21],[1,0,1],[1,24,23],[1,32,14],[1,34,1
 (function(){
 "use strict";
 var DEFAULT_COEF = {"seasons":["2021/22","2022/23","2023/24","2024/25","2025/26"],"country":{"England":[21.0,23.0,17.375,29.464,28.68],"Italy":[15.714,22.357,21.0,21.875,19.0],"Spain":[18.428,16.571,16.062,23.892,22.093],"Germany":[16.214,17.125,19.357,18.421,21.785],"France":[18.416,12.583,16.25,17.928,18.321],"Portugal":[12.916,12.5,11.0,16.25,20.5],"Belgium":[6.6,14.2,14.4,15.65,11.4],"Netherlands":[19.2,13.5,10.0,15.25,9.979],"Turkey":[6.7,11.8,12.0,10.3,11.075],"Czech Republic":[6.7,6.75,13.5,10.55,11.025],"Poland":[4.625,7.75,6.875,11.75,15.75],"Greece":[8.0,2.125,11.4,12.687,14.2],"Norway":[7.625,5.75,8.0,11.812,8.05],"Denmark":[7.8,5.9,8.5,7.656,12.25],"Cyprus":[4.125,5.1,3.75,10.562,12.156],"Switzerland":[7.75,8.5,5.2,7.05,6.2],"Austria":[10.4,4.9,4.8,9.65,4.1],"Hungary":[2.75,5.875,4.5,6.625,7.437],"Scotland":[7.9,3.5,6.4,9.25,5.0],"Croatia":[6.0,3.375,5.875,5.875,7.031],"Sweden":[5.125,6.25,1.875,11.375,5.0],"Romania":[2.25,6.25,3.25,7.75,5.75],"Ukraine":[4.2,5.7,4.1,3.6,8.312],"Israel":[6.75,6.25,8.75,2.875,2.875],"Azerbaijan":[4.375,4.0,5.875,2.875,5.812],"Slovenia":[3.0,2.125,3.875,9.093,6.375],"Slovakia":[4.125,6.0,5.0,4.625,2.625],"Bulgaria":[3.375,4.5,4.375,3.625,5.187],"Serbia":[9.5,5.375,1.4,3.725,5.75],"Iceland":[1.5,3.0,3.833,4.562,3.625],"Republic of Ireland":[2.875,3.375,1.5,5.343,4.25],"Armenia":[1.875,2.375,2.25,4.375,4.187],"Kosovo":[2.333,2.875,3.0,2.0,3.781],"Bosnia and Herzegovina":[1.625,2.0,2.25,4.531,3.312],"Latvia":[2.625,2.75,1.625,3.875,2.0],"Finland":[3.75,2.625,1.75,2.25,3.625],"Kazakhstan":[2.875,1.125,3.125,3.0,3.625],"Moldova":[5.25,3.75,2.0,2.125,1.5],"Faroe Islands":[1.5,2.25,2.75,1.5,1.75],"Albania":[1.625,0.875,2.125,1.25,2.25],"North Macedonia":[0.625,1.625,1.5,0.666,3.343],"Belarus":[0.25,0.625,1.75,1.875,2.125],"Lithuania":[1.75,2.375,1.125,1.375,1.125],"Andorra":[1.5,0.666,1.666,1.0,2.0],"Malta":[1.875,2.625,1.5,1.0,2.0],"Gibraltar":[1.25,0.875,0.166,1.5,3.333],"Estonia":[3.666,1.166,0.125,1.625,1.625],"Northern Ireland":[1.625,1.25,1.125,1.5,1.75],"Georgia":[1.25,1.125,1.25,1.25,1.125],"Luxembourg":[1.25,1.125,2.25,1.25,0.75],"Montenegro":[0.75,1.0,1.333,2.5,1.0],"Wales":[1.5,1.166,0.625,2.0,0.333],"San Marino":[0.166,0.833,0.333,0.666,0.833]},"club":{"c89":{"2021/22":0.0,"2022/23":27.0,"2023/24":28.0,"2024/25":27.25,"2025/26":39.25},"c2":{"2021/22":0.0,"2022/23":17.0,"2023/24":22.0,"2024/25":36.0,"2025/26":44.0},"c84":{"2021/22":0.0,"2022/23":29.0,"2023/24":34.0,"2024/25":24.5,"2025/26":27.0},"c140":{"2021/22":0.0,"2022/23":19.0,"2023/24":23.0,"2024/25":33.5,"2025/26":37.5},"c115":{"2021/22":0.0,"2022/23":29.0,"2023/24":20.0,"2024/25":40.25,"2025/26":19.75},"c15":{"2021/22":0.0,"2022/23":33.0,"2023/24":28.0,"2024/25":14.75,"2025/26":22.75},"c75":{"2021/22":0.0,"2022/23":9.0,"2023/24":23.0,"2024/25":36.25,"2025/26":30.0},"c14":{"2021/22":0.0,"2022/23":19.0,"2023/24":20.0,"2024/25":29.5,"2025/26":28.5},"c90":{"2021/22":0.0,"2022/23":18.0,"2023/24":29.0,"2024/25":27.75,"2025/26":16.0},"c94":{"2021/22":0.0,"2022/23":19.0,"2023/24":29.0,"2024/25":23.25,"2025/26":19.75},"c70":{"2021/22":0.0,"2022/23":8.0,"2023/24":24.0,"2024/25":26.5,"2025/26":27.25},"c3":{"2021/22":0.0,"2022/23":0.0,"2023/24":17.0,"2024/25":30.25,"2025/26":35.75},"c122":{"2021/22":0.0,"2022/23":22.0,"2023/24":21.0,"2024/25":14.5,"2025/26":17.25},"c20":{"2021/22":0.0,"2022/23":18.0,"2023/24":0.0,"2024/25":32.25,"2025/26":26.75},"c366":{"2021/22":0.0,"2022/23":18.0,"2023/24":19.0,"2024/25":9.75,"2025/26":24.0},"c112":{"2021/22":0.0,"2022/23":20.0,"2023/24":22.0,"2024/25":20.0,"2025/26":14.25},"c373":{"2021/22":0.0,"2022/23":14.0,"2023/24":12.0,"2024/25":14.5,"2025/26":27.5},"c211":{"2021/22":0.0,"2022/23":17.0,"2023/24":21.0,"2024/25":15.75,"2025/26":14.5},"c6":{"2021/22":0.0,"2022/23":21.0,"2023/24":0.0,"2024/25":30.0,"2025/26":23.25},"c359":{"2021/22":0.0,"2022/23":25.0,"2023/24":14.0,"2024/25":18.75,"2025/26":12.25},"c83":{"2021/22":0.0,"2022/23":16.0,"2023/24":6.0,"2024/25":19.25,"2025/26":22.25},"c108":{"2021/22":0.0,"2022/23":0.0,"2023/24":28.0,"2024/25":21.0,"2025/26":19.0},"c157":{"2021/22":0.0,"2022/23":11.0,"2023/24":17.0,"2024/25":21.25,"2025/26":12.0},"c16":{"2021/22":0.0,"2022/23":19.0,"2023/24":7.0,"2024/25":32.5,"2025/26":0.0},"c107":{"2021/22":0.0,"2022/23":24.0,"2023/24":16.0,"2024/25":19.0,"2025/26":0.0}}};
-var DEFAULT_ACCESS = {"target":{"cl":36,"el":36,"ecl":36,"can":48},"eps":2,"template":{"cl":[{"from":1,"to":4,"places":4,"direct":4},{"from":5,"to":5,"places":3,"direct":3},{"from":6,"to":6,"places":2,"direct":2},{"from":7,"to":10,"places":2,"direct":1},{"from":11,"to":15,"places":2,"direct":0},{"from":16,"to":53,"places":1,"direct":0}],"el":[{"from":1,"to":5,"places":2,"direct":2},{"from":6,"to":6,"places":2,"direct":1},{"from":7,"to":12,"places":1,"direct":1},{"from":13,"to":30,"places":1,"direct":0}],"ecl":[{"from":1,"to":5,"places":1,"direct":0},{"from":6,"to":15,"places":2,"direct":0},{"from":16,"to":30,"places":2,"direct":0},{"from":31,"to":53,"places":2,"direct":0}],"can":[{"from":1,"to":10,"places":1,"direct":0},{"from":11,"to":30,"places":1,"direct":0},{"from":31,"to":53,"places":2,"direct":0}]}};
+var DEFAULT_ACCESS = {"eps":2};
 var KEY = "footballUniverse.v1";
 var S = null;                     // all saved data
 var L = {};                       // league id -> league
@@ -715,7 +727,7 @@ function migrate(d){
     d.access = JSON.parse(JSON.stringify(DEFAULT_ACCESS));
     d.europe = null; d.euroHistory = []; d.version = 2;
     ["Israel","Kosovo","North Macedonia"].forEach(function(n){
-      if(!d.countries.some(function(c){ return c.name === n; })) d.countries.push({ name:n, europe:{cl:0,el:0,ecl:0,can:0}, noLeague:true });
+      if(!d.countries.some(function(c){ return c.name === n; })) d.countries.push({ name:n, europe:{cl:0,el:0,ecl:0}, noLeague:true });
     });
   }
   if(!d.euroHistory) d.euroHistory = [];
@@ -810,9 +822,9 @@ function bands(l){
   var down = downCount(l), ub = upperBoundary(l.id);
   if(!ub){
     var e = nextPlaces(l.country), p = 0;
-    var names = { cl:"Champions League", el:"Europa League", ecl:"Conference League", can:"Canera Cup" };
+    var names = { cl:"Champions League", el:"Europa League", ecl:"Conference League" };
     legend.push(["champ", "Champions"]);
-    ["cl","el","ecl","can"].forEach(function(k){
+    ["cl","el","ecl"].forEach(function(k){
       for(var q = 0; q < e[k]; q++){ p++; if(p <= n) pos[p] = k; }
       if(e[k] > (k === "cl" ? 1 : 0)) legend.push([k, names[k] + " next season"]);
     });
@@ -951,7 +963,7 @@ function quickToggle(){
    Each update runs once on any saved data that doesn't have it yet (the iPad's own data,
    a backup file or the starting file). It only adds or changes what it names, and never
    touches results. meta.patches remembers which updates have run. */
-var APP_VERSION = "1 November 2026 · league formats";
+var APP_VERSION = "22 November 2026 · real European cups";
 var patchNotes = [];   // what the last load changed, shown once to the player
 
 var NEW_LEAGUES = [
@@ -1006,7 +1018,7 @@ function patchNewLeagues(d){
     d.leagues.push({ id:nl.id, name:nl.name, country:nl.country, tier:1, clubs:ids, fixtures:makeFixtures(ids.length) });
     d.rules.out[nl.id] = nl.out;
     d.countries.forEach(function(c){ if(c.name === nl.country) delete c.noLeague; });
-    if(!d.countries.some(function(c){ return c.name === nl.country; })) d.countries.push({ name:nl.country, europe:{cl:0,el:0,ecl:0,can:0} });
+    if(!d.countries.some(function(c){ return c.name === nl.country; })) d.countries.push({ name:nl.country, europe:{cl:0,el:0,ecl:0} });
     notes.push("New league: " + nl.name + " with " + ids.length + " clubs. Its matches start from matchweek 1.");
   });
   return notes;
@@ -1052,7 +1064,21 @@ function patchFormats(d){
   return notes;
 }
 
-var PATCHES = [["2026-11-new-leagues", patchNewLeagues], ["2026-11-relegation", patchRelegation], ["2026-11-formats", patchFormats]];
+/* Tymek decided: no Canera Cup. This season's Canera matches go (they stay in older backups), so do its
+   coefficient points. From 2027/28 the three real cups use UEFA's access list. */
+function patchNoCanera(d){
+  var notes = [];
+  if(d.europe && d.europe.cups && d.europe.cups.can){
+    delete d.europe.cups.can;
+    notes.push("The Canera Cup is gone. Its matches and coefficient points from this season are removed; every other result is still here.");
+  }
+  (d.euroHistory || []).forEach(function(e){ if(e.cups) delete e.cups.can; });
+  d.access = { eps:(d.access && d.access.eps) || 2 };
+  notes.push("From 2027/28 the Champions League, Europa League and Conference League use UEFA's real qualifying rules: a Champions Path and a League Path, the real starting rounds for every country, and places for the European winners. The Coefficients page shows the full list.");
+  return notes;
+}
+
+var PATCHES = [["2026-11-new-leagues", patchNewLeagues], ["2026-11-relegation", patchRelegation], ["2026-11-formats", patchFormats], ["2026-11-no-canera", patchNoCanera]];
 function applyPatches(d){
   var done = d.meta.patches = d.meta.patches || [], notes = [];
   PATCHES.forEach(function(p){
@@ -1077,7 +1103,7 @@ function showPatchNotes(){
      a round robin of its own (meet 0, 1 or 2). Points carry over, or are halved (rounded up) in that group.
      A club can't leave its group, so the top group always finishes above the next one.
    - po: a European play-off after the last league match. It decides the country's last European place
-     (counting Champions League, Europa League and Conference League places, not the Canera Cup).
+     (its Champions League, Europa League and Conference League places).
    Formats follow real life in 2026/27, fitted to the number of clubs each league has in the game. */
 function grp(name, size, meet, half){ return { name:name, size:size, meet:meet, half:half ? "up" : null }; }
 var CHG = "Championship group", RLG = "Relegation group";
@@ -1347,7 +1373,7 @@ function viewLeagues(){
     var ls = byCountry[cn].slice().sort(function(a, b){ return a.tier - b.tier; });
     var e = nextPlaces(cn);
     wrap.appendChild(h("div", { class:"country" },
-      h("h3", null, cn, h("span", { class:"eu" }, "Next season: " + e.cl + " CL · " + e.el + " EL · " + e.ecl + " ECL · " + e.can + " Canera")),
+      h("h3", null, cn, h("span", { class:"eu" }, "Next season: " + e.cl + " CL · " + e.el + " EL · " + e.ecl + " ECL")),
       h("div", { class:"league-grid" }, ls.map(leagueCard))));
   });
   return wrap;
@@ -1584,7 +1610,7 @@ function splitCard(l){
 function poCard(l, repaint, retable){
   var tpl = poTemplate(l); if(!tpl || !leagueDone(l)) return null;
   var plan = poPlan(l);
-  if(!l.po && !plan.ok) return h("p", { class:"muted fmt-line" }, "No European play-off this season: " + l.country + " has " + plural(plan.k, "European place") + " apart from the Canera Cup, so the play-off isn't needed.");
+  if(!l.po && !plan.ok) return h("p", { class:"muted fmt-line" }, "No European play-off this season: " + l.country + " has " + plural(plan.k, "European place") + ", so the play-off isn't needed.");
   var card = h("div", { class:"card fmt-card" }, h("h3", null, "European play-off"));
   if(!l.po){
     var t = table(l), def = t[plan.k - 1];
@@ -1657,8 +1683,8 @@ function seasonPoints(){
     function pa(id){ if(id) part[id] = true; }
     if(E) FUE.CUPS.forEach(function(k){
       var cup = E.cups[k]; if(!cup) return;
-      var mul = k === "can" ? 0.5 : 1, B = FUE.BONUS[k];
-      FUE.ROUNDS.forEach(function(rd){ var r = cup.rounds[rd]; if(r && r.ties) r.ties.forEach(function(t){ legPoints(t, true, mul, pt, pa); }); });
+      var mul = 1, B = FUE.BONUS[k];
+      roundsOf(k).forEach(function(rd){ var r = cup.rounds[rd.key]; if(r && r.ties) r.ties.forEach(function(t){ legPoints(t, true, mul, pt, pa); }); });
       if(cup.lp){
         cup.lp.teams.forEach(function(id){ pa(id); pt(id, B.part); });
         cup.lp.fixtures.forEach(function(f){
@@ -1716,17 +1742,15 @@ function epsFrom(values){
 }
 
 /* ---------------- access list: who goes where ---------------- */
+/* places per country for next season, from its rank (UEFA's access list; see FUE.slotsForRank) */
 function computeAccess(order, eps){
-  var tpl = S.access.template, pr = FUE.placesByRank(tpl, order.length);
-  var byCountry = {}, counts = {};
-  FUE.CUPS.forEach(function(k){ counts[k] = { N:0, D:0 }; });
+  var byCountry = {};
   order.forEach(function(name, i){
-    var o = byCountry[name] = { rank:i + 1 };
-    FUE.CUPS.forEach(function(k){ o[k] = { places:pr[k][i].places, direct:pr[k][i].direct }; });
-    if(eps && eps[name]){ o.cl.places++; o.cl.direct++; o.eps = true; }
-    FUE.CUPS.forEach(function(k){ counts[k].N += o[k].places; counts[k].D += o[k].direct; });
+    var sl = FUE.slotsForRank(i + 1), o = byCountry[name] = { rank:i + 1, slots:sl };
+    FUE.CUPS.forEach(function(k){ o[k] = { places:sl[k].length }; });
+    if(eps && eps[name]){ o.cl.places++; o.eps = true; }
   });
-  return { order:order, byCountry:byCountry, counts:counts, plan:FUE.solveAll(counts, S.access.target) };
+  return { order:order, byCountry:byCountry };
 }
 function liveAccess(){
   return cached("la", function(){
@@ -1737,7 +1761,7 @@ function liveAccess(){
 }
 function nextPlaces(name){
   var o = liveAccess().byCountry[name];
-  return o ? { cl:o.cl.places, el:o.el.places, ecl:o.ecl.places, can:o.can.places, eps:!!o.eps } : { cl:0, el:0, ecl:0, can:0 };
+  return o ? { cl:o.cl.places, el:o.el.places, ecl:o.ecl.places, eps:!!o.eps } : { cl:0, el:0, ecl:0 };
 }
 
 /* ---------------- club coefficients ---------------- */
@@ -1761,8 +1785,7 @@ function placeChips(p){
   return h("span", { class:"chips" },
     p.cl ? h("span", { class:"chip cl", title:"Champions League" }, "CL " + p.cl) : null,
     p.el ? h("span", { class:"chip el", title:"Europa League" }, "EL " + p.el) : null,
-    p.ecl ? h("span", { class:"chip ecl", title:"Conference League" }, "ECL " + p.ecl) : null,
-    p.can ? h("span", { class:"chip can", title:"Canera Cup" }, "CAN " + p.can) : null);
+    p.ecl ? h("span", { class:"chip ecl", title:"Conference League" }, "ECL " + p.ecl) : null);
 }
 function viewCoef(){
   var wrap = h("section");
@@ -1780,7 +1803,7 @@ function viewCoef(){
       r.vals.map(function(v){ return h("td", { class:"wide" }, fmt3(v)); }),
       h("td", { class:"cur" }, fmt3(r.cur)),
       h("td", { class:"pts" }, fmt3(r.total)),
-      h("td", null, placeChips({ cl:p.cl.places, el:p.el.places, ecl:p.ecl.places, can:p.can.places }), p.eps ? h("span", { class:"flag", title:"One of the two best countries this season" }, " +1 CL best season") : null)));
+      h("td", null, placeChips({ cl:p.cl.places, el:p.el.places, ecl:p.ecl.places }), p.eps ? h("span", { class:"flag", title:"One of the two best countries this season" }, " +1 CL best season") : null)));
   });
   wrap.appendChild(h("p", { class:"panel-title" }, "Country ranking"));
   wrap.appendChild(h("div", { class:"table-wrap" }, h("table", { class:"lt coef-table" },
@@ -1788,7 +1811,7 @@ function viewCoef(){
       labels.slice(0, 4).map(function(s){ return h("th", { class:"wide" }, shortLabel(s)); }),
       h("th", { class:"cur" }, shortLabel(labels[4]) + " live"), h("th", null, "Total"), h("th", null, "Next season"))),
     tb)));
-  wrap.appendChild(h("p", { class:"tiebreak" }, "A country's season score is all its clubs' points divided by how many of its clubs played in Europe. Wins 2, draws 1; qualifying matches count half; Canera Cup matches count half again. Champions League clubs get 6 for reaching the league phase. Every cup gives bonus points for league-phase position and each knockout round reached. The two best countries this season get one extra Champions League place."));
+  wrap.appendChild(h("p", { class:"tiebreak" }, "A country's season score is all its clubs' points divided by how many of its clubs played in Europe. Wins 2, draws 1; qualifying matches count half. Champions League clubs get 6 for reaching the league phase. Every cup gives bonus points for league-phase position and each knockout round reached. The two best countries this season get one extra Champions League place."));
 
   // clubs
   var ids = {};
@@ -1802,46 +1825,43 @@ function viewCoef(){
     h("tbody", null, clubs.map(function(c, i){ return h("tr", null, h("td", { class:"pos" }, i + 1), h("td", { class:"club" }, clubLink(c.id)), h("td", { class:"wide" }, clubCountry(c.id)), h("td", null, fmt3(c.cur)), h("td", { class:"pts" }, fmt3(c.live))); })))));
   wrap.appendChild(h("p", { class:"tiebreak" }, "A club's coefficient is its own points from the last five seasons, or a fifth of its country's coefficient if that is higher. It decides the seeding in every draw and the league-phase pots."));
 
-  wrap.appendChild(accessEditor());
+  wrap.appendChild(accessTable());
   return wrap;
 }
-function accessEditor(){
+/* the real access list, read-only: which place in the ranking starts where */
+function accessTable(){
   var box = h("div", { style:"margin-top:26px" });
-  function draw(){
-    box.textContent = "";
-    var acc = liveAccess(), plan = acc.plan;
-    box.appendChild(h("p", { class:"panel-title" }, "Access list"));
-    box.appendChild(h("p", { class:"lede" }, "How many clubs each place in the ranking sends to each cup, and how many go straight into the league phase. The site works out which round everyone else starts in, so every cup lands exactly on its size. Changes apply from next season."));
-    var grid = h("div", { class:"access-grid", style:"margin-top:12px" });
+  box.appendChild(h("p", { class:"panel-title" }, "Access list"));
+  box.appendChild(h("p", { class:"lede" }, "Who starts where next season, by place in the country ranking. These are UEFA's real rules. The Champions League has a Champions Path for league champions and a League Path for the other clubs; the Europa League and Conference League have a Champions Path for clubs knocked out of a Champions Path round."));
+  var SH = { LP:"League phase", POC:"Play-off (Champions)", POL:"Play-off (League)", PO:"Play-off", POM:"Play-off (Main)", Q3C:"Q3 (Champions)", Q3L:"Q3 (League)", Q3M:"Q3 (Main)", Q2C:"Q2 (Champions)", Q2L:"Q2 (League)", Q2:"Q2", Q2M:"Q2 (Main)", Q1:"Q1" };
+  var POS = ["Champions", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"];
+  // group ranks that start the same way
+  var rows = [], last = null;
+  for(var g = 1; g <= Math.max(S.countries.length, 1); g++){
+    var sl = FUE.slotsForRank(g), parts = [];
     FUE.CUPS.forEach(function(k){
-      var bandsBox = h("div");
-      S.access.template[k].forEach(function(b, bi){
-        function num(field, label){
-          var i = h("input", { type:"text", inputmode:"numeric", pattern:"[0-9]*", maxlength:"2", id:"acc-" + k + "-" + bi + "-" + field, value:String(b[field]), "aria-label":label });
-          i.addEventListener("change", function(){
-            var v = parseInt(i.value, 10); if(isNaN(v) || v < 0) v = 0; if(v > 60) v = 60;
-            b[field] = v; if(b.direct > b.places) b.direct = b.places; if(b.to < b.from) b.to = b.from;
-            save(); draw();
-          });
-          return i;
-        }
-        bandsBox.appendChild(h("div", { class:"band-row" }, "Ranks", num("from", "From rank"), "to", num("to", "To rank"), num("places", "Clubs per country"), h("span", null, "clubs, ", num("direct", "Straight to league phase"), " direct")));
-      });
-      var s = plan.ok ? plan.cups[k] : (plan.partial[k] || null);
-      var verdict = s ? h("div", { class:"solve" },
-          h("span", { class:"ok-line" }, "Lands on " + S.access.target[k] + " ✓"),
-          h("div", { class:"muted" }, acc.counts[k].N + " clubs · " + s.LP + " straight to the league phase"),
-          h("div", { class:"muted" }, "Rounds: " + ["Q1","Q2","Q3","PO"].map(function(rd){ return (rd === "PO" ? "Play-off" : rd) + " " + s.fields[rd]; }).join(" · ")),
-          (s.inflow.Q2 || s.inflow.Q3 || s.inflow.PO || s.inflow.LP) ? h("div", { class:"muted" }, "Dropping in from the cup above: " + ["Q2","Q3","PO","LP"].filter(function(x){ return s.inflow[x]; }).map(function(x){ return s.inflow[x] + " at " + (x === "PO" ? "play-off" : x === "LP" ? "league phase" : x); }).join(", ")) : null)
-        : h("div", { class:"solve warn-line" }, "These numbers can't land on " + S.access.target[k] + ". Change a band in this cup or the one above.");
-      grid.appendChild(h("div", { class:"card" }, h("h3", { style:"font-size:20px; margin-bottom:8px" }, FUE.CUP_NAME[k] + " · " + S.access.target[k] + " teams"), bandsBox, verdict));
+      var byStage = function(a, b){ return FUE.STAGE_RANK[a] - FUE.STAGE_RANK[b]; };
+      if(k === "cl") parts.push({ k:k, champ:sl.cl[0][0], list:sl.cl.slice(1).map(function(x){ return x[0]; }).sort(byStage) });
+      else parts.push({ k:k, list:sl[k].map(function(x){ return x[0]; }).sort(byStage) });
     });
-    box.appendChild(grid);
-    box.appendChild(h("p", null, h("button", { class:"btn btn-small", type:"button", onclick:function(){
-      dialog({ title:"Go back to the default access list?", ok:"Reset", body:h("p", null, "Your changes to the access list are replaced by the default."), onOk:function(){ S.access.template = JSON.parse(JSON.stringify(DEFAULT_ACCESS.template)); save(); draw(); } });
-    } }, "Reset to the default list")));
+    var sig = JSON.stringify(parts);
+    if(last && last.sig === sig) last.to = g; else { last = { from:g, to:g, sig:sig, parts:parts }; rows.push(last); }
   }
-  draw();
+  var tb = h("tbody");
+  rows.forEach(function(r){
+    var pos = 0, cells = [];
+    r.parts.forEach(function(pt){
+      var items = [];
+      if(pt.k === "cl"){ items.push(POS[pos++] + ": " + SH[pt.champ]); }
+      pt.list.forEach(function(st){ items.push(POS[pos++] + ": " + SH[st]); });
+      cells.push(h("td", { class:"acc-cell" }, items.length ? items.map(function(x){ return h("div", null, x); }) : h("span", { class:"faint" }, "–")));
+    });
+    tb.appendChild(h("tr", null, h("td", { class:"pos", style:"white-space:nowrap" }, r.from === r.to ? String(r.from) : r.from + "–" + r.to), cells));
+  });
+  box.appendChild(h("div", { class:"table-wrap" }, h("table", { class:"lt acc-table" },
+    h("thead", null, h("tr", null, h("th", null, "Rank"), FUE.CUPS.map(function(k){ return h("th", { class:"club" }, FUE.CUP_NAME[k]); }))), tb)));
+  box.appendChild(h("p", { class:"tiebreak" }, "Places are given in league order, best start first: if a country has a Europa League league-phase place and a Q2 place, the higher-placed club gets the league phase. There are no domestic cups in the game, so a cup winner's place goes to the next club in the league, as UEFA does when the cup winner has already qualified. "
+    + "Also: the two best countries of the season get one more Champions League league-phase place (the next club in their league). The Champions League and Europa League winners go into the next Champions League league phase, and the Conference League winners into the Europa League league phase; if they've already qualified through their league, the club with the highest coefficient in qualifying moves up instead. When a round has an odd number of clubs, the club with the highest coefficient gets a bye."));
   return box;
 }
 
@@ -1849,31 +1869,36 @@ function accessEditor(){
 var STAGE_NAME = { Q1:"Q1", Q2:"Q2", Q3:"Q3", PO:"Play-off", LP:"League phase", KO:"Knockout" };
 var ROUND_LONG = { Q1:"First qualifying round", Q2:"Second qualifying round", Q3:"Third qualifying round", PO:"Play-off round" };
 var KO_NAME = { po:"Knockout play-offs", r16:"Round of 16", qf:"Quarter-finals", sf:"Semi-finals", final:"Final" };
-var HIGHER = { el:"cl", ecl:"el", can:"ecl" };
 
 function cupOf(k){ return S.europe && S.europe.cups[k]; }
-function roundComplete(r){ return !!(r && r.ties && r.ties.length && r.ties.every(function(t){ return FUE.tieWinner(t); })); }
-function roundUsed(cup, rd){ var r = cup.rounds[rd]; return !!(r && (r.ties || !r.skipped)); }
-function prevRound(rd){ var i = FUE.ROUNDS.indexOf(rd); return i > 0 ? FUE.ROUNDS[i - 1] : null; }
-/* rounds of the cup above whose losers drop into round rd of cup k */
-function dropSources(k, rd){
-  var hi = HIGHER[k]; if(!hi) return [];
-  return Object.keys(FUE.DROP[hi]).filter(function(src){ return FUE.DROP[hi][src] === rd; }).map(function(src){ return { cup:hi, rd:src }; });
+/* this season's qualifying rounds: UEFA's paths from 2027/28, single rounds before that */
+function roundsOf(k){ return (S.europe && S.europe.format === "uefa" ? FUE.QUAL : FUE.LEGACY)[k]; }
+function roundDef(k, key){ return roundsOf(k).filter(function(r){ return r.key === key; })[0] || null; }
+function isRound(k, key){ return !!roundDef(k, key); }
+function stageName(k, key){ var r = roundDef(k, key); return r ? STAGE_NAME[r.rd] + (r.path ? " " + FUE.PATH_NAME[r.path].replace(" Path", "") : "") : STAGE_NAME[key]; }
+function stageLong(k, key){
+  if(key === "LP") return "league phase";
+  var r = roundDef(k, key); if(!r) return key;
+  return ROUND_LONG[r.rd].toLowerCase() + (r.path ? ", " + FUE.PATH_NAME[r.path] : "");
 }
-/* who is in round rd (or "LP") and whether it can be drawn yet */
-function fieldOf(k, rd){
+function roundComplete(r){ return !!(r && r.ties && r.ties.length && r.ties.every(function(t){ return FUE.tieWinner(t); })); }
+/* rounds whose winners (same cup) or losers (cup above) end up in round key of cup k */
+function sourcesOf(k, key){
+  var out = [];
+  roundsOf(k).forEach(function(r){ if(r.next === key) out.push({ cup:k, key:r.key, take:"win" }); });
+  FUE.CUPS.forEach(function(c){ if(c === k || !cupOf(c)) return; roundsOf(c).forEach(function(r){ if(r.lose && r.lose[0] === k && r.lose[1] === key) out.push({ cup:c, key:r.key, take:"lose" }); }); });
+  return out;
+}
+/* who is in round key (or "LP") and whether it can be drawn yet */
+function fieldOf(k, key){
   var cup = cupOf(k), teams = [], waiting = [];
-  if(cup.entrants && cup.entrants[rd]) teams = teams.concat(cup.entrants[rd]);
-  var pr = rd === "LP" ? "PO" : prevRound(rd);
-  if(pr){
-    var r = cup.rounds[pr];
-    if(r && r.ties){ if(roundComplete(r)) r.ties.forEach(function(t){ teams.push(FUE.tieWinner(t)); }); else waiting.push(FUE.CUP_NAME[k] + " " + STAGE_NAME[pr]); }
-    else if(r && !r.skipped) waiting.push(FUE.CUP_NAME[k] + " " + STAGE_NAME[pr] + " draw");
-  }
-  dropSources(k, rd).forEach(function(src){
-    var hr = cupOf(src.cup).rounds[src.rd];
-    if(hr && hr.ties){ if(roundComplete(hr)) hr.ties.forEach(function(t){ var l = FUE.tieLoser(t); if(l) teams.push(l); }); else waiting.push(FUE.CUP_NAME[src.cup] + " " + STAGE_NAME[src.rd]); }
-    else if(hr && !hr.skipped) waiting.push(FUE.CUP_NAME[src.cup] + " " + STAGE_NAME[src.rd] + " draw");
+  if(cup.entrants && cup.entrants[key]) teams = teams.concat(cup.entrants[key]);
+  sourcesOf(k, key).forEach(function(src){
+    var r = cupOf(src.cup).rounds[src.key], nm = FUE.CUP_NAME[src.cup] + " " + stageName(src.cup, src.key);
+    if(r && r.ties){
+      if(roundComplete(r)) r.ties.forEach(function(t){ var id = src.take === "win" ? FUE.tieWinner(t) : FUE.tieLoser(t); if(id) teams.push(id); });
+      else waiting.push(nm);
+    } else if(r && !r.skipped) waiting.push(nm + " draw");
   });
   return { teams:teams, ready:waiting.length === 0, waiting:waiting };
 }
@@ -1890,13 +1915,13 @@ function inEuropeNow(id){
   return FUE.CUPS.some(function(k){
     var c = cupOf(k); if(!c) return false;
     if(c.lp && c.lp.teams.indexOf(id) >= 0) return true;
-    return FUE.ROUNDS.some(function(rd){ var r = c.rounds[rd]; return r && r.ties && r.ties.some(function(t){ return t.a === id || t.b === id; }); });
+    return roundsOf(k).some(function(rd){ var r = c.rounds[rd.key]; return r && r.ties && r.ties.some(function(t){ return t.a === id || t.b === id; }); });
   });
 }
 /* status of each stage, for the stage strip */
 function stageStatus(k, st){
   var cup = cupOf(k);
-  if(FUE.ROUNDS.indexOf(st) >= 0){
+  if(isRound(k, st)){
     var r = cup.rounds[st];
     if(!r || (r.skipped && !r.ties)) return ["skip", "Not used"];
     if(r.ties) return roundComplete(r) ? ["done", "Done"] : ["now", "Enter results"];
@@ -1910,9 +1935,11 @@ function stageStatus(k, st){
   if(cup.ko && cup.ko.po) return ["now", "In progress"];
   return lpComplete(k) ? ["now", "Ready to draw"] : ["wait", "After league phase"];
 }
+function stageList(k){ return roundsOf(k).map(function(r){ return r.key; }).concat(["LP","KO"]); }
 function currentStage(k){
-  var order = ["Q1","Q2","Q3","PO","LP","KO"];
-  for(var i = 0; i < order.length; i++){ var s = stageStatus(k, order[i])[0]; if(s === "now" || s === "wait") return order[i]; }
+  var order = stageList(k);
+  for(var i = 0; i < order.length; i++){ var s = stageStatus(k, order[i])[0]; if(s === "now") return order[i]; }
+  for(var j = 0; j < order.length; j++){ if(stageStatus(k, order[j])[0] === "wait") return order[j]; }
   return "KO";
 }
 
@@ -1923,7 +1950,7 @@ function drawQualifying(k, rd){
   var teams = f.teams.map(function(id){ return { id:id, country:clubCountry(id), coef:clubCoefStart(id) }; });
   cupOf(k).rounds[rd] = { ties:FUE.drawRound(teams), skipped:false };
   save(); render();
-  toast(FUE.CUP_NAME[k] + " " + STAGE_NAME[rd] + " drawn");
+  toast(FUE.CUP_NAME[k] + " " + stageName(k, rd) + " drawn");
 }
 function lpPots(k){
   var f = fieldOf(k, "LP"), ids = f.teams.slice();
@@ -1970,7 +1997,7 @@ function nextKoStep(k){
 }
 
 /* ---------------- European cups: page ---------------- */
-var CUP_COLOR = { cl:"var(--b-cl)", el:"var(--b-el)", ecl:"var(--b-ecl)", can:"var(--b-can)" };
+var CUP_COLOR = { cl:"var(--b-cl)", el:"var(--b-el)", ecl:"var(--b-ecl)" };
 function viewEurope(){
   var wrap = h("section");
   if(!S.europe){
@@ -1978,7 +2005,7 @@ function viewEurope(){
     wrap.appendChild(h("div", { class:"card" }, h("p", { style:"margin:0" }, "The European cups start with the next season. When you start it, the clubs that qualify are picked from the final tables and the coefficient ranking.")));
     return wrap;
   }
-  var k = ui.cup || "cl", cup = cupOf(k);
+  var k = ui.cup && cupOf(ui.cup) ? ui.cup : "cl", cup = cupOf(k);
   wrap.appendChild(h("div", { class:"page-head" }, h("div", null, h("p", { class:"eyebrow" }, "Season " + S.europe.season), h("h2", null, "Europe"))));
   add(wrap, backupBanner());
   wrap.appendChild(h("div", { class:"cupbar", role:"group", "aria-label":"Cup" }, FUE.CUPS.map(function(c){
@@ -1988,15 +2015,15 @@ function viewEurope(){
   var champ = cupChampion(k);
   if(champ) wrap.appendChild(h("div", { class:"champion" }, trophySvg(),
     h("div", null, h("div", { class:"cup" }, FUE.CUP_NAME[k] + " " + S.europe.season + " winners"), h("div", { class:"who" }, euroName(champ)))));
-  var stage = ui.stage || currentStage(k);
+  var stage = ui.stage && stageList(k).indexOf(ui.stage) >= 0 ? ui.stage : currentStage(k);
   var strip = h("div", { class:"stages", role:"group", "aria-label":"Stage" });
-  ["Q1","Q2","Q3","PO","LP","KO"].forEach(function(st){
-    var s = stageStatus(k, st);
+  stageList(k).forEach(function(st){
+    var s = stageStatus(k, st), r = roundDef(k, st);
     strip.appendChild(h("button", { class:"stage " + s[0], type:"button", "aria-pressed": st === stage ? "true" : "false", onclick:function(){ ui.stage = st; render(); } },
-      h("span", { class:"nm" }, STAGE_NAME[st]), h("span", { class:"st" }, s[1])));
+      h("span", { class:"nm" }, r ? STAGE_NAME[r.rd] : STAGE_NAME[st]), r && r.path ? h("span", { class:"pth" }, FUE.PATH_NAME[r.path]) : null, h("span", { class:"st" }, s[1])));
   });
   wrap.appendChild(strip);
-  if(FUE.ROUNDS.indexOf(stage) >= 0) wrap.appendChild(viewRound(k, stage));
+  if(isRound(k, stage)) wrap.appendChild(viewRound(k, stage));
   else if(stage === "LP") wrap.appendChild(viewLeaguePhase(k));
   else wrap.appendChild(viewKnockout(k));
   return wrap;
@@ -2010,8 +2037,8 @@ function trophySvg(){
 function teamLabel(id){ return id ? h("span", null, clubLink(id), " ", h("span", { class:"flag" }, clubCountry(id) || "")) : h("span", { class:"faint" }, "—"); }
 function viewRound(k, rd){
   var cup = cupOf(k), r = cup.rounds[rd], box = h("div");
-  box.appendChild(h("h3", { style:"font-size:24px; margin-bottom:6px" }, FUE.CUP_NAME[k] + " · " + ROUND_LONG[rd]));
-  var drop = FUE.DROP[k][rd], lower = FUE.LOWER[k];
+  var def = roundDef(k, rd);
+  box.appendChild(h("h3", { style:"font-size:24px; margin-bottom:6px" }, FUE.CUP_NAME[k] + " · " + ROUND_LONG[def.rd] + (def.path ? " · " + FUE.PATH_NAME[def.path] : "")));
   if(!r || (r.skipped && !r.ties)){ box.appendChild(h("div", { class:"note-box" }, "This round isn't used this season.")); return box; }
   if(!r.ties){
     var f = fieldOf(k, rd);
@@ -2023,15 +2050,16 @@ function viewRound(k, rd){
       }
       return box;
     }
-    box.appendChild(h("div", { class:"note-box" }, plural(f.teams.length, "club") + " in the draw. The stronger half (by club coefficient) is seeded and can't meet each other. Clubs from the same country are kept apart."));
+    box.appendChild(h("div", { class:"note-box" }, plural(f.teams.length, "club") + " in the draw. The stronger half (by club coefficient) is seeded and can't meet each other. Clubs from the same country are kept apart." + (f.teams.length % 2 ? " With an odd number, the club with the highest coefficient gets a bye." : "")));
     box.appendChild(fieldList(f.teams));
     box.appendChild(h("button", { class:"btn btn-primary", type:"button", onclick:function(){ drawQualifying(k, rd); } }, "Make the draw"));
     return box;
   }
   var info = [];
-  info.push("Winners go to the " + (rd === "PO" ? "league phase" : ROUND_LONG[FUE.ROUNDS[FUE.ROUNDS.indexOf(rd) + 1]].toLowerCase()) + ".");
-  if(drop && lower) info.push("Losers drop to the " + FUE.CUP_NAME[lower] + " " + (drop === "LP" ? "league phase" : ROUND_LONG[drop].toLowerCase()) + ".");
+  info.push("Winners go to the " + stageLong(k, def.next) + ".");
+  if(def.lose) info.push("Losers go to the " + FUE.CUP_NAME[def.lose[0]] + " " + stageLong(def.lose[0], def.lose[1]) + ".");
   else info.push("Losers are out.");
+  if(r.ties.some(function(t){ return !t.b; })) info.push("With an odd number of clubs, the club with the highest coefficient gets a bye.");
   box.appendChild(h("div", { class:"note-box" }, info.join(" ")));
   box.appendChild(quickToggle());
   box.appendChild(tieList(r.ties, k + "-" + rd));
@@ -2091,7 +2119,7 @@ function viewLeaguePhase(k){
     if(!f.ready){ box.appendChild(h("div", { class:"note-box" }, "The league phase can be drawn when these are finished: " + f.waiting.join(", ") + ".")); return box; }
     var p = lpPots(k), n = p.ids.length, games = n === 48 ? 12 : 8;
     if(n !== cup.target){
-      box.appendChild(h("div", { class:"note-box" }, "The league phase needs " + cup.target + " clubs but " + n + " have qualified. Check the clubs typed for countries with no league in the game."));
+      box.appendChild(h("div", { class:"note-box" }, "The league phase needs " + cup.target + " clubs but " + n + " have qualified."));
       return box;
     }
     box.appendChild(h("div", { class:"note-box" }, "Pots come from the club coefficients. Each club plays " + games + " games, " + (games / 4) + " against clubs from each pot, half at home. Clubs never meet a club from their own country, and play no more than 2 clubs from one country."));
@@ -2189,7 +2217,7 @@ function lastNoLeagueClubs(cname, k){
   var out = [], cup = cupOf(k); if(!cup) return out;
   function addId(id){ if(id && clubCountry(id) === cname && out.indexOf(id) < 0) out.push(id); }
   if(cup.lp) cup.lp.teams.forEach(addId);
-  FUE.ROUNDS.slice().reverse().forEach(function(rd){ var r = cup.rounds[rd]; if(r && r.ties) r.ties.forEach(function(t){ addId(t.a); addId(t.b); }); });
+  roundsOf(k).slice().reverse().forEach(function(rd){ var r = cup.rounds[rd.key]; if(r && r.ties) r.ties.forEach(function(t){ addId(t.a); addId(t.b); }); });
   return out;
 }
 function noLeagueDraft(){
@@ -2292,7 +2320,7 @@ function viewSeason(){
           if(!val.trim()) missing++;
           var inp = h("input", { id:"nl-" + c.name.replace(/\W/g, "") + "-" + k + "-" + i, value:val, placeholder:"Club name", autocomplete:"off", "aria-label":c.name + " " + FUE.CUP_NAME[k] + " club " + (i + 1) });
           inp.addEventListener("input", function(){ (nl[c.name][k] = nl[c.name][k] || [])[i] = inp.value; });
-          rows.push(h("div", { class:"out-row" }, h("span", null, h("span", { class:"chip " + k }, k === "can" ? "CAN" : k.toUpperCase()), " " + (i === 0 && k === "cl" ? "Champions" : "Club " + (i + 1))), inp));
+          rows.push(h("div", { class:"out-row" }, h("span", null, h("span", { class:"chip " + k }, k.toUpperCase()), " " + (i === 0 && k === "cl" ? "Champions" : "Club " + (i + 1))), inp));
         })(k, i);
       }
     });
@@ -2305,18 +2333,17 @@ function viewSeason(){
     h("p", { class:"muted" }, "These countries have European places but no league here, so type who qualified. Last season's clubs are filled in to start with."),
     missing ? h("p", { class:"warn-line" }, plural(missing, "place") + " still empty. Fill every box so each cup has the right number of clubs.") : null, ng));
 
-  // european places check
-  var planOk = acc.plan.ok;
+  // european places
+  var th = FUE.CUPS.map(function(k){ var w = cupChampion(k); return w ? clubName(w) + " (" + FUE.CUP_NAME[k] + ")" : null; }).filter(Boolean);
   step("European places next season", h("div", null,
-    planOk ? h("p", { class:"ok-line" }, FUE.CUPS.map(function(k){ return FUE.CUP_NAME[k] + " " + S.access.target[k]; }).join(" · ") + " — every cup adds up.")
-      : h("p", { class:"warn-line" }, "The access list doesn't add up for the " + FUE.CUP_NAME[acc.plan.failed] + ". Fix it on the Coefficients page before starting."),
-    h("p", { class:"muted" }, "Places come from the coefficient ranking at the end of " + S.season.label + ". The coloured rows in each top division show who is going where.")));
+    h("p", { class:"muted" }, "Places come from the coefficient ranking at the end of " + S.season.label + ", using UEFA's real access list (Coefficients page). The coloured rows in each top division show who is going where."),
+    th.length ? h("p", { class:"muted" }, "This season's winners get their extra place: " + th.join(", ") + ".") : null));
 
   var labelIn = h("input", { class:"field", id:"ns-label", value:plan.label, style:"max-width:160px", "aria-label":"Name of the new season" });
   labelIn.addEventListener("input", function(){ ns.label = labelIn.value; });
   step("Start the new season", h("div", null,
     h("div", { class:"rules-row", style:"font-size:15px; margin:0 0 12px" }, h("label", { for:"ns-label" }, "New season name"), labelIn),
-    h("button", { class:"btn btn-primary", type:"button", disabled: !planOk, onclick:function(){ confirmNewSeason(planSeason()); } }, "Start " + plan.label + "…")));
+    h("button", { class:"btn btn-primary", type:"button", onclick:function(){ confirmNewSeason(planSeason()); } }, "Start " + plan.label + "…")));
   wrap.appendChild(steps);
   return wrap;
 }
@@ -2365,35 +2392,79 @@ function noLeagueClub(cname, name){
   S.clubs[nid] = { name:name.trim(), country:cname, noLeague:true };
   return nid;
 }
+/* Next season's European cups from the final tables, using UEFA's access list.
+   Each country's places are given in league order, best start first (the champion takes the champion's place).
+   Title holders: CL and EL winners go into the CL league phase, the ECL winners into the EL league phase,
+   unless they've qualified for that league phase (or better) through their league. Rounds with an odd number of
+   clubs get a bye. If a league phase is short (a title holder's place unused, or a bye), the club with the highest
+   coefficient in that cup's qualifying moves up, until it has 36. */
 function buildEuropeSeason(label, finalTables, acc, nlNames){
-  var entr = { cl:[], el:[], ecl:[], can:[] }, taken = {};
-  function enter(k, e){ if(!e.id || taken[e.id]) return; taken[e.id] = true; entr[k].push(e); }
-  acc.order.forEach(function(cname, ri){
-    var o = acc.byCountry[cname], c = country(cname);
-    if(c && c.noLeague){
-      FUE.CUPS.forEach(function(k){
-        var names = (nlNames[cname] && nlNames[cname][k]) || [];
-        for(var i = 0; i < o[k].places; i++){ var nm = (names[i] || "").trim(); if(nm) enter(k, { id:noLeagueClub(cname, nm), rank:ri, pos:i, direct:i < o[k].direct }); }
-      });
-      return;
+  var th = { cl:cupChampion("cl"), el:cupChampion("el"), ecl:cupChampion("ecl") };
+  var champs = {};
+  function allocate(useTH){
+    var ent = {}, taken = {}, where = {};
+    FUE.CUPS.forEach(function(k){ ent[k] = {}; });
+    function put(k, key, id){ (ent[k][key] = ent[k][key] || []).push(id); taken[id] = true; where[id] = [k, key]; }
+    if(useTH.cl) put("cl", "LP", th.cl);
+    if(useTH.el) put("cl", "LP", th.el);
+    if(useTH.ecl) put("el", "LP", th.ecl);
+    acc.order.forEach(function(cname){
+      var o = acc.byCountry[cname], top = topLeague(cname); if(!top) return;
+      var order = (finalTables[top.id] || []).filter(function(id){ return !taken[id]; }), p = 0;
+      function next(){ while(p < order.length && taken[order[p]]) p++; return order[p++]; }
+      var byStage = function(a, b){ return FUE.STAGE_RANK[a[0]] - FUE.STAGE_RANK[b[0]]; };
+      var cl = o.slots.cl.slice(1).concat(o.eps ? [["LP"]] : []).sort(byStage);
+      // the champion's place is only for the champion: if the champion is in as a title holder, the place stays empty
+      var champ = (finalTables[top.id] || [])[0];
+      if(champ && !taken[champ]){ var ch = next(); put("cl", o.slots.cl[0][0], ch); champs[ch] = true; }
+      cl.forEach(function(x){ var id = next(); if(id) put("cl", x[0], id); });
+      ["el","ecl"].forEach(function(k){ o.slots[k].slice().sort(byStage).forEach(function(x){ var id = next(); if(id) put(k, x[0], id); }); });
+    });
+    return { ent:ent, where:where };
+  }
+  // a title holder uses its extra place only if its league didn't already put it in that league phase (or the CL)
+  var dry = allocate({}), use = {};
+  function wh(id){ return id && dry.where[id]; }
+  if(th.cl){ var w1 = wh(th.cl); use.cl = !(w1 && w1[0] === "cl" && w1[1] === "LP"); }
+  if(th.el && th.el !== th.cl){ var w2 = wh(th.el); use.el = !(w2 && w2[0] === "cl" && w2[1] === "LP"); }
+  if(th.ecl && th.ecl !== th.cl && th.ecl !== th.el){ var w3 = wh(th.ecl); use.ecl = !(w3 && (w3[0] === "cl" || (w3[0] === "el" && w3[1] === "LP"))); }
+  champs = {};
+  var ent = allocate(use).ent, moved = [];
+  // fill each league phase to 36
+  FUE.CUPS.forEach(function(k){
+    for(var guard = 0; guard < 12; guard++){
+      var counts = {};
+      FUE.CUPS.forEach(function(c){ counts[c] = {}; Object.keys(ent[c]).forEach(function(key){ counts[c][key] = ent[c][key].length; }); });
+      var plan = FUE.planFields(counts), n = plan.lp[k];
+      if(n === 36) break;
+      if(n < 36){
+        var best = null;
+        FUE.QUAL[k].forEach(function(r){ (ent[k][r.key] || []).forEach(function(id){ var c = clubCoefStart(id); if(!best || c > best.c) best = { id:id, key:r.key, c:c }; }); });
+        if(!best) break;
+        ent[k][best.key] = ent[k][best.key].filter(function(x){ return x !== best.id; });
+        (ent[k].LP = ent[k].LP || []).push(best.id);
+        moved.push([best.id, k]);
+      } else {
+        // too many: the lowest-coefficient league-phase club that isn't a title holder or champion plays the play-off instead
+        var low = null, poKey = FUE.QUAL[k].filter(function(r){ return r.next === "LP"; }).slice(-1)[0].key;
+        (ent[k].LP || []).forEach(function(id){ if(id === th.cl || id === th.el || id === th.ecl || champs[id]) return; var c = clubCoefStart(id); if(!low || c < low.c) low = { id:id, c:c }; });
+        if(!low) break;
+        ent[k].LP = ent[k].LP.filter(function(x){ return x !== low.id; });
+        (ent[k][poKey] = ent[k][poKey] || []).push(low.id);
+      }
     }
-    var top = topLeague(cname); if(!top) return;
-    var order = finalTables[top.id] || [], p = 0;
-    FUE.CUPS.forEach(function(k){ for(var i = 0; i < o[k].places; i++){ var id = order[p++]; if(id) enter(k, { id:id, rank:ri, pos:i, direct:i < o[k].direct }); } });
   });
   var counts = {};
-  FUE.CUPS.forEach(function(k){ counts[k] = { N:entr[k].length, D:entr[k].filter(function(e){ return e.direct; }).length }; });
-  var plan = FUE.solveAll(counts, S.access.target), cups = {};
+  FUE.CUPS.forEach(function(c){ counts[c] = {}; Object.keys(ent[c]).forEach(function(key){ counts[c][key] = ent[c][key].length; }); });
+  var plan = FUE.planFields(counts), cups = {};
   FUE.CUPS.forEach(function(k){
-    var list = entr[k].slice().sort(function(a, b){ return (b.direct - a.direct) || (a.rank - b.rank) || (a.pos - b.pos); });
-    var s = plan.ok ? plan.cups[k] : null, ent = { LP:[], PO:[], Q3:[], Q2:[], Q1:[] }, idx = 0;
-    if(s) ["LP","PO","Q3","Q2","Q1"].forEach(function(rd){ for(var i = 0; i < s[rd]; i++) ent[rd].push(list[idx++].id); });
-    else list.forEach(function(e){ ent.Q1.push(e.id); });
-    var rounds = {};
-    FUE.ROUNDS.forEach(function(rd){ rounds[rd] = { ties:null, skipped: s ? s.fields[rd] === 0 : rd !== "Q1" }; });
-    cups[k] = { target:S.access.target[k], entrants:ent, plan:s, rounds:rounds, lp:null, ko:{ po:null, r16:null, qf:null, sf:null, final:null } };
+    var rounds = {}, entrants = { LP:ent[k].LP || [] };
+    FUE.QUAL[k].forEach(function(r){ entrants[r.key] = ent[k][r.key] || []; rounds[r.key] = { ties:null, skipped: plan.field[k][r.key] === 0 }; });
+    cups[k] = { target:36, entrants:entrants, plan:{ fields:plan.field[k], lp:plan.lp[k] }, rounds:rounds, lp:null, ko:{ po:null, r16:null, qf:null, sf:null, final:null } };
   });
-  return { season:label, cups:cups };
+  var holders = {};
+  FUE.CUPS.forEach(function(k){ if(th[k]) holders[k] = { id:th[k], extra:!!use[k] }; });
+  return { season:label, format:"uefa", cups:cups, holders:holders, movedUp:moved };
 }
 function europeSnapshot(){
   var E = S.europe, out = { season:E.season, cups:{}, coef:{} };
@@ -2596,7 +2667,7 @@ function europeRecord(id){
         if(s[2] != null && s[3] != null) out.list.push({ label:label + " L2", opp:opp, gf:isA ? s[3] : s[2], ga:isA ? s[2] : s[3], home:!isA });
       });
     }
-    FUE.ROUNDS.forEach(function(rd){ var r = cup.rounds[rd]; if(r) ties(r.ties, STAGE_NAME[rd]); });
+    roundsOf(k).forEach(function(rd){ var r = cup.rounds[rd.key]; if(r) ties(r.ties, stageName(k, rd.key)); });
     if(cup.lp && cup.lp.teams.indexOf(id) >= 0){
       out.cup = k; out.stage = "League phase";
       var i = cup.lp.teams.indexOf(id);
